@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <title>Montaña Rusa AR</title>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, user-scalable=no"
+    />
+    <script
+      src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r126/three.js"
+      crossorigin="anonymous"
+    ></script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #1b1b1b;
+        font-family: Arial, sans-serif;
+        color: white;
+      }
+
+      html.modo-ar,
+      body.modo-ar {
+        background: transparent !important;
+      }
+
+      #inicio {
+        position: fixed;
+        top: 40%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        text-align: center;
+        width: 85%;
+        max-width: 340px;
+        pointer-events: none;
+      }
+
+      body.modo-ar #inicio {
+        display: none;
+      }
+
+      #overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+
+      #hud {
+        display: none;
+        width: 100%;
+        height: 100%;
+        box-sizing: border-box;
+        flex-direction: column;
+        justify-content: space-between;
+        align-items: center;
+        padding: 15px 10px 25px 10px;
+      }
+
+      body.modo-ar #hud {
+        display: flex;
+      }
+
+      #info {
+        background: rgba(0, 0, 0, 0.7);
+        padding: 8px 14px;
+        border-radius: 6px;
+        font-size: 13px;
+        text-align: center;
+      }
+
+      #controles {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: center;
+        pointer-events: auto;
+      }
+
+      .boton {
+        background: rgba(0, 0, 0, 0.75);
+        color: white;
+        border: 1px solid #aaa;
+        border-radius: 5px;
+        padding: 8px 11px;
+        font-size: 12px;
+        font-weight: bold;
+      }
+
+      .boton.activo {
+        background: #00ccff;
+        color: black;
+        border-color: #00ccff;
+      }
+
+      .boton.rojo {
+        background: #b71c1c;
+        border-color: #ff8a80;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div id="inicio">
+      <h2>Montaña Rusa AR</h2>
+      <p>
+        Pulsa START AR, apunta a una mesa o al suelo y toca la pantalla para
+        poner pilares. Con 3 o mas pilares se crea el circuito.
+      </p>
+    </div>
+
+    <div id="overlay">
+      <div id="hud">
+        <div id="info">Mueve el movil apuntando a una mesa o suelo...</div>
+        <div id="controles">
+          <button class="boton activo" id="btnAuto">Auto</button>
+          <button class="boton" id="btnBajo">Bajo</button>
+          <button class="boton" id="btnAlto">Alto</button>
+          <button class="boton" id="btnTurbo">Turbo</button>
+          <button class="boton" id="btnDeshacer">Deshacer</button>
+          <button class="boton" id="btnBorrar">Borrar</button>
+          <button class="boton rojo" id="btnSalir">Salir</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module">
+      import { ARButton } from "https://unpkg.com/three@0.126.0/examples/jsm/webxr/ARButton.js";
+
+      let camera, scene, renderer;
+      let target;
+      let previewPalo, previewBola;
+
+      // Variables para hit-test
+      let hitTestSource = null;
+      let localSpace = null;
+      let hitTestSourceInitialized = false;
+
+      // Variables de la montaña rusa
+      var alturasAuto = [0.18, 0.56, 0.22, 0.64, 0.2, 0.48];
+      var modoAltura = "auto";
+      var factorVel = 1.0;
+
+      var pilares = [];
+      var grupoPilares = new THREE.Group();
+      var grupoVia = new THREE.Group();
+      var grupoTren = new THREE.Group();
+      var vagones = [];
+      var curvaVia = null;
+      var posTren = 0;
+      var velTren = 0.65;
+      var tiempoAnterior = performance.now();
+
+      var ejeUp = new THREE.Vector3(0, 1, 0);
+      var matrizAux = new THREE.Matrix4();
+
+      var overlay = document.getElementById("overlay");
+      var textoInfo = document.getElementById("info");
+
+      initConfiguration();
+      initScene();
+      configurarBotones();
+
+      function initConfiguration() {
+        const container = document.createElement("div");
+        document.body.appendChild(container);
+
+        scene = new THREE.Scene();
+
+        camera = new THREE.PerspectiveCamera(
+          70,
+          window.innerWidth / window.innerHeight,
+          0.01,
+          40
+        );
+        camera.position.set(0, 3, 3);
+        camera.rotation.set(-0.4, 0, 0);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setClearColor(0x000000, 0);
+        renderer.xr.enabled = true;
+
+        container.appendChild(renderer.domElement);
+
+        var arButton = ARButton.createButton(renderer, {
+          requiredFeatures: ["hit-test"],
+          optionalFeatures: ["dom-overlay"],
+          domOverlay: { root: overlay },
+        });
+        arButton.style.background = "#000";
+        arButton.style.border = "2px solid #00ccff";
+        arButton.style.opacity = "1";
+        document.body.appendChild(arButton);
+
+        renderer.xr.addEventListener("sessionstart", function () {
+          document.documentElement.classList.add("modo-ar");
+          document.body.classList.add("modo-ar");
+          borrarTodo();
+          textoInfo.textContent =
+            "Mueve el movil apuntando a una mesa o suelo...";
+        });
+
+        renderer.xr.addEventListener("sessionend", function () {
+          document.documentElement.classList.remove("modo-ar");
+          document.body.classList.remove("modo-ar");
+          target.visible = false;
+        });
+
+        window.addEventListener("resize", function () {
+          camera.aspect = window.innerWidth / window.innerHeight;
+          camera.updateProjectionMatrix();
+          renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        renderer.setAnimationLoop(render);
+      }
+
+      function initScene() {
+        var light = new THREE.HemisphereLight(0xffffbb, 0x080820, 1);
+        light.position.set(0.5, 1, 0.25);
+        scene.add(light);
+
+        var dirLight = new THREE.DirectionalLight(0xffffff, 0.7);
+        dirLight.position.set(1, 3, 1);
+        scene.add(dirLight);
+
+        scene.add(grupoPilares);
+        scene.add(grupoVia);
+        scene.add(grupoTren);
+
+        addTargetObject();
+        addInteraction();
+        crearTren();
+      }
+
+      function addTargetObject() {
+        const geometry = new THREE.RingBufferGeometry(0.06, 0.085, 32).rotateX(
+          -Math.PI / 2
+        );
+        const material = new THREE.MeshBasicMaterial({
+          color: 0x00ccff,
+          side: THREE.DoubleSide,
+        });
+        target = new THREE.Mesh(geometry, material);
+        target.matrixAutoUpdate = false;
+        target.visible = false;
+        scene.add(target);
+
+        // Previsualizacion de la altura del siguiente pilar
+        var geoPalo = new THREE.CylinderBufferGeometry(0.008, 0.012, 1, 10);
+        geoPalo.translate(0, 0.5, 0);
+        previewPalo = new THREE.Mesh(
+          geoPalo,
+          new THREE.MeshBasicMaterial({
+            color: 0x00ccff,
+            transparent: true,
+            opacity: 0.45,
+          })
+        );
+        target.add(previewPalo);
+
+        previewBola = new THREE.Mesh(
+          new THREE.SphereBufferGeometry(0.02, 14, 14),
+          new THREE.MeshBasicMaterial({ color: 0xffd54f })
+        );
+        target.add(previewBola);
+
+        actualizarPreview();
+      }
+
+      function addInteraction() {
+        var controller = renderer.xr.getController(0);
+        controller.addEventListener("select", onSelect);
+        scene.add(controller);
+
+        function onSelect() {
+          if (target.visible) {
+            var base = new THREE.Vector3().setFromMatrixPosition(target.matrix);
+            var h = obtenerAltura();
+            var cima = new THREE.Vector3(base.x, base.y + h, base.z);
+
+            pilares.push({ base: base, cima: cima, altura: h });
+            actualizarVia();
+            actualizarPreview();
+          }
+        }
+      }
+
+      function obtenerAltura() {
+        if (modoAltura === "auto") {
+          return alturasAuto[pilares.length % alturasAuto.length];
+        }
+        return parseFloat(modoAltura);
+      }
+
+      function actualizarPreview() {
+        var h = obtenerAltura();
+        previewPalo.scale.set(1, h, 1);
+        previewBola.position.set(0, h, 0);
+      }
+
+      function crearTren() {
+        var colores = [0xff2e63, 0xff9f1c, 0x2ec4b6];
+        for (var i = 0; i < 3; i++) {
+          var vagon = new THREE.Mesh(
+            new THREE.BoxBufferGeometry(0.06, 0.035, 0.095),
+            new THREE.MeshPhongMaterial({ color: colores[i] })
+          );
+          vagon.visible = false;
+          grupoTren.add(vagon);
+          vagones.push(vagon);
+        }
+      }
+
+      function vaciarGrupo(grupo) {
+        while (grupo.children.length > 0) {
+          var obj = grupo.children[0];
+          grupo.remove(obj);
+          if (obj.geometry) obj.geometry.dispose();
+          if (obj.material) obj.material.dispose();
+        }
+      }
+
+      function borrarTodo() {
+        pilares = [];
+        curvaVia = null;
+        vaciarGrupo(grupoPilares);
+        vaciarGrupo(grupoVia);
+        for (var i = 0; i < vagones.length; i++) {
+          vagones[i].visible = false;
+        }
+        posTren = 0;
+        velTren = 0.65;
+        actualizarPreview();
+      }
+
+      // Calcula posicion y orientacion (con inclinacion en curvas) sobre la curva
+      function calcularFrame(curva, u) {
+        var t = ((u % 1) + 1) % 1;
+        var punto = curva.getPointAt(t);
+        var ejeZ = curva.getTangentAt(t).normalize();
+
+        var refUp = ejeUp;
+        if (Math.abs(ejeZ.dot(ejeUp)) > 0.95) {
+          refUp = new THREE.Vector3(1, 0, 0);
+        }
+
+        var ejeX = new THREE.Vector3().crossVectors(refUp, ejeZ).normalize();
+        var ejeY = new THREE.Vector3().crossVectors(ejeZ, ejeX).normalize();
+
+        var siguienteTang = curva.getTangentAt((t + 0.015) % 1).normalize();
+        var peralte = ejeX.dot(siguienteTang) * 6.5;
+        if (peralte > 0.5) peralte = 0.5;
+        if (peralte < -0.5) peralte = -0.5;
+
+        ejeX.applyAxisAngle(ejeZ, peralte);
+        ejeY.applyAxisAngle(ejeZ, peralte);
+
+        return { punto: punto, ejeX: ejeX, ejeY: ejeY, ejeZ: ejeZ };
+      }
+
+      function actualizarVia() {
+        vaciarGrupo(grupoPilares);
+        vaciarGrupo(grupoVia);
+
+        var matPilar = new THREE.MeshPhongMaterial({ color: 0xb0bec5 });
+        var matUnion = new THREE.MeshPhongMaterial({ color: 0xffca28 });
+
+        for (var i = 0; i < pilares.length; i++) {
+          var p = pilares[i];
+
+          var palo = new THREE.Mesh(
+            new THREE.CylinderBufferGeometry(0.01, 0.014, p.altura, 12),
+            matPilar
+          );
+          palo.position.set(p.base.x, p.base.y + p.altura / 2, p.base.z);
+          grupoPilares.add(palo);
+
+          var bola = new THREE.Mesh(
+            new THREE.SphereBufferGeometry(0.02, 12, 12),
+            matUnion
+          );
+          bola.position.copy(p.cima);
+          grupoPilares.add(bola);
+        }
+
+        if (pilares.length < 3) {
+          curvaVia = null;
+          for (var i = 0; i < vagones.length; i++) {
+            vagones[i].visible = false;
+          }
+          textoInfo.textContent =
+            "Pilares: " +
+            pilares.length +
+            "/3 - Pon " +
+            (3 - pilares.length) +
+            " mas";
+          return;
+        }
+
+        var puntosCima = [];
+        for (var i = 0; i < pilares.length; i++) {
+          puntosCima.push(pilares[i].cima);
+        }
+        curvaVia = new THREE.CatmullRomCurve3(puntosCima, true);
+
+        var muestras = Math.max(80, pilares.length * 22);
+        var puntosIzq = [];
+        var puntosDer = [];
+        var anchoMedio = 0.025;
+
+        var matTraviesa = new THREE.MeshPhongMaterial({ color: 0xffd54f });
+        var geoTraviesa = new THREE.BoxBufferGeometry(0.06, 0.006, 0.01);
+
+        for (var i = 0; i < muestras; i++) {
+          var u = i / muestras;
+          var frame = calcularFrame(curvaVia, u);
+
+          puntosIzq.push(
+            frame.punto.clone().addScaledVector(frame.ejeX, -anchoMedio)
+          );
+          puntosDer.push(
+            frame.punto.clone().addScaledVector(frame.ejeX, anchoMedio)
+          );
+
+          if (i % 3 === 0) {
+            var traviesa = new THREE.Mesh(geoTraviesa, matTraviesa);
+            traviesa.position
+              .copy(frame.punto)
+              .addScaledVector(frame.ejeY, -0.006);
+            matrizAux.makeBasis(frame.ejeX, frame.ejeY, frame.ejeZ);
+            traviesa.quaternion.setFromRotationMatrix(matrizAux);
+            grupoVia.add(traviesa);
+          }
+        }
+
+        var matRail = new THREE.MeshPhongMaterial({ color: 0x00ccff });
+        var curvaIzq = new THREE.CatmullRomCurve3(puntosIzq, true);
+        var curvaDer = new THREE.CatmullRomCurve3(puntosDer, true);
+
+        grupoVia.add(
+          new THREE.Mesh(
+            new THREE.TubeGeometry(curvaIzq, muestras, 0.006, 6, true),
+            matRail
+          )
+        );
+        grupoVia.add(
+          new THREE.Mesh(
+            new THREE.TubeGeometry(curvaDer, muestras, 0.006, 6, true),
+            matRail
+          )
+        );
+
+        for (var i = 0; i < vagones.length; i++) {
+          vagones[i].visible = true;
+        }
+      }
+
+      function moverTren(dt) {
+        if (!curvaVia || pilares.length < 3) return;
+
+        var longitud = curvaVia.getLength();
+        if (longitud < 0.5) longitud = 0.5;
+
+        var frente = calcularFrame(curvaVia, posTren);
+
+        // Frena al subir y acelera al bajar
+        var aceleracion = -2.2 * frente.ejeZ.y - 0.15 * velTren;
+        velTren += aceleracion * dt;
+
+        var velMin = 0.4 * factorVel;
+        var velMax = 2.2 * factorVel;
+        if (velTren < velMin) velTren = velMin;
+        if (velTren > velMax) velTren = velMax;
+
+        posTren = (posTren + (velTren * dt) / longitud) % 1;
+
+        for (var i = 0; i < vagones.length; i++) {
+          var uVagon = (((posTren - (i * 0.12) / longitud) % 1) + 1) % 1;
+          var frame = calcularFrame(curvaVia, uVagon);
+
+          vagones[i].position
+            .copy(frame.punto)
+            .addScaledVector(frame.ejeY, 0.022);
+          matrizAux.makeBasis(frame.ejeX, frame.ejeY, frame.ejeZ);
+          vagones[i].quaternion.setFromRotationMatrix(matrizAux);
+        }
+
+        textoInfo.textContent =
+          "Pilares: " + pilares.length + " | Vel: " + velTren.toFixed(1) + " m/s";
+      }
+
+      function configurarBotones() {
+        var controles = document.getElementById("controles");
+        controles.addEventListener("beforexrselect", function (e) {
+          e.preventDefault();
+        });
+
+        var btnAuto = document.getElementById("btnAuto");
+        var btnBajo = document.getElementById("btnBajo");
+        var btnAlto = document.getElementById("btnAlto");
+        var btnTurbo = document.getElementById("btnTurbo");
+        var btnDeshacer = document.getElementById("btnDeshacer");
+        var btnBorrar = document.getElementById("btnBorrar");
+        var btnSalir = document.getElementById("btnSalir");
+
+        function marcarAltura(activo) {
+          btnAuto.classList.remove("activo");
+          btnBajo.classList.remove("activo");
+          btnAlto.classList.remove("activo");
+          activo.classList.add("activo");
+          actualizarPreview();
+        }
+
+        btnAuto.onclick = function () {
+          modoAltura = "auto";
+          marcarAltura(btnAuto);
+        };
+
+        btnBajo.onclick = function () {
+          modoAltura = "0.18";
+          marcarAltura(btnBajo);
+        };
+
+        btnAlto.onclick = function () {
+          modoAltura = "0.58";
+          marcarAltura(btnAlto);
+        };
+
+        btnTurbo.onclick = function () {
+          if (factorVel > 1.0) {
+            factorVel = 1.0;
+            btnTurbo.classList.remove("activo");
+          } else {
+            factorVel = 1.75;
+            btnTurbo.classList.add("activo");
+          }
+        };
+
+        btnDeshacer.onclick = function () {
+          if (pilares.length > 0) {
+            pilares.pop();
+            actualizarVia();
+            actualizarPreview();
+          }
+        };
+
+        btnBorrar.onclick = function () {
+          borrarTodo();
+          textoInfo.textContent = "Pista borrada. Toca para poner pilares";
+        };
+
+        btnSalir.onclick = function () {
+          var session = renderer.xr.getSession();
+          if (session) session.end();
+        };
+      }
+
+      async function initializeHitTestSource() {
+        hitTestSourceInitialized = true;
+        try {
+          const session = renderer.xr.getSession();
+          const viewerSpace = await session.requestReferenceSpace("viewer");
+          hitTestSource = await session.requestHitTestSource({
+            space: viewerSpace,
+          });
+          localSpace = await session.requestReferenceSpace("local");
+
+          session.addEventListener("end", function () {
+            hitTestSourceInitialized = false;
+            hitTestSource = null;
+            localSpace = null;
+          });
+        } catch (err) {
+          textoInfo.textContent = "Error hit-test: " + err.message;
+        }
+      }
+
+      function render(timestamp, frame) {
+        var ahora = performance.now();
+        var dt = (ahora - tiempoAnterior) / 1000;
+        if (dt > 0.05) dt = 0.05;
+        tiempoAnterior = ahora;
+
+        if (frame) {
+          if (!hitTestSourceInitialized) {
+            initializeHitTestSource();
+          }
+
+          var refSpace = renderer.xr.getReferenceSpace() || localSpace;
+          if (hitTestSource && refSpace) {
+            const hitTestResults = frame.getHitTestResults(hitTestSource);
+            if (hitTestResults.length > 0) {
+              const pose = hitTestResults[0].getPose(refSpace);
+              if (pose) {
+                target.visible = true;
+                target.matrix.fromArray(pose.transform.matrix);
+                if (pilares.length === 0) {
+                  textoInfo.textContent =
+                    "Superficie detectada. Toca para poner el primer pilar";
+                }
+              }
+            } else {
+              target.visible = false;
+            }
+          }
+        }
+
+        moverTren(dt);
+        renderer.render(scene, camera);
+      }
+    </script>
+  </body>
+</html>
